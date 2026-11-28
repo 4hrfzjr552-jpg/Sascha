@@ -17,7 +17,7 @@
   const MAX_BATCH=100;
   const NEW_ITEM_PATH="/items/new";
   const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-  let busy=false,stopRequested=false;
+  let busy=false,starting=false,stopRequested=false;
   let state=null;
 
   function validId(v){return typeof v==="string"&&v.length>0&&v.length<256;}
@@ -94,9 +94,30 @@
       ]);
     }finally{clearTimeout(timer);}
   }
+  // Only retry read-only requests. Never wrap a form-fill or save click in this.
+  async function readWithRetry(read,{attempts=3,pauseMs=1000,shouldStop=()=>stopRequested}={}){
+    let last;
+    for(let i=0;i<attempts;i++){
+      if(shouldStop())throw Error("Stapel wurde angehalten");
+      try{return await read();}
+      catch(e){last=e;if(i+1<attempts)await delay(pauseMs*(i+1));}
+    }
+    throw last;
+  }
+  function cleanItemState(current){
+    return {...current,currentId:null,vintedTabId:null,saveAttempt:null,
+      pendingReviewWarnings:[]};
+  }
+  function pendingSaveForRow(prior,row){
+    if(!row||prior?.currentId!==row.id)return false;
+    return Number(prior?.saveAttempt?.articleNumber)===row.artikelnummer ||
+      ["saving","verifying","awaiting_confirmation","interrupted"].includes(prior?.phase);
+  }
   async function findSascha(){
     const tabs=await chrome.tabs.query({});
-    const tab=tabs.find(t=>saschaUrl(t.url||""));
+    const candidates=tabs.filter(t=>saschaUrl(t.url||""));
+    const tab=candidates.find(t=>/^https:\/\/sascha(?:-[a-z0-9-]+)?\.vercel\.app(?:\/|$)/i.test(t.url||""))||
+      candidates.find(t=>t.active)||candidates[0];
     if(!tab?.id)throw Error("Kein geöffneter Sascha-AI-Tab gefunden");
     return tab;
   }
@@ -352,13 +373,15 @@
 
   async function refreshReadyDraftList(){
     const sascha=await findSascha();
-    const response=await tabMessage(sascha.id,{
-      type:"FETCH_DRAFT_LIST_FROM_SASCHA",includeEligiblePants:true
-    },15000);
-    if(!response?.success||!Array.isArray(response.payload))
-      throw Error("Aktuelle Hosenliste aus Sascha AI nicht verfügbar: "+
-        (response?.error||"Keine gültige Antwort"));
-    return response.payload;
+    return readWithRetry(async()=>{
+      const response=await tabMessage(sascha.id,{
+        type:"FETCH_DRAFT_LIST_FROM_SASCHA",includeEligiblePants:true
+      },15000);
+      if(!response?.success||!Array.isArray(response.payload))
+        throw Error("Aktuelle Hosenliste aus Sascha AI nicht verfügbar: "+
+          (response?.error||"Keine gültige Antwort"));
+      return response.payload;
+    });
   }
   // An earlier version stored a one-item queue (0/1). After the user
   // confirms that existing draft in Vinted, discover the subsequent
@@ -462,10 +485,10 @@
     await chrome.alarms.clear(NEXT_ALARM);
     if(index>=next.queue.length){
       await put({...next,status:"done",phase:"done",index,
-        currentId:null,completed,error:null,logs,warnings,pendingReviewWarnings:[]});
+        currentId:null,completed,error:null,logs,warnings,pendingReviewWarnings:[],saveAttempt:null,vintedTabId:null});
     }else{
       await put({...next,status:"running",phase:"ready",index,
-        currentId:null,completed,error:null,logs,warnings,pendingReviewWarnings:[]});
+        currentId:null,completed,error:null,logs,warnings,pendingReviewWarnings:[],saveAttempt:null,vintedTabId:null});
       await chrome.alarms.create(NEXT_ALARM,{when:Date.now()+30000});
     }
     return {success:true,finished:index>=next.queue.length,
@@ -552,14 +575,17 @@
     // unresolved SEO-heavy jeans are not left half filled with title and
     // description when the batch skips their unsaved form.
     await log("Lade Sascha-AI-Entwurf #"+row.artikelnummer,{phase:"fetching"});
-    const data=await tabMessage(source.id,{
-      type:"REQUEST_VINTED_DRAFT_FROM_SASCHA",draftId:row.id
-    },85000);
-    if(!data?.success||!data.payload||data.draftId&&data.draftId!==row.id)
-      throw Error("Sascha AI konnte Entwurf #"+row.artikelnummer+
-        " nicht eindeutig laden: "+(data?.error||"Keine Daten"));
-    if(data.payload.id!==row.id)
-      throw Error("Sascha AI hat den falschen Entwurf zurückgegeben");
+    const data=await readWithRetry(async()=>{
+      const response=await tabMessage(source.id,{
+        type:"REQUEST_VINTED_DRAFT_FROM_SASCHA",draftId:row.id
+      },85000);
+      if(!response?.success||!response.payload||
+         (response.draftId&&response.draftId!==row.id)||
+         response.payload.id!==row.id)
+        throw Error("Sascha AI konnte Entwurf #"+row.artikelnummer+
+          " nicht eindeutig laden: "+(response?.error||"Falsche oder fehlende Daten"));
+      return response;
+    },{attempts:2});
     const draft=await correctedDraft(data.payload,row.artikelnummer);
     if(draft!==data.payload)await log("Manuelle Feldkorrekturen für #"+row.artikelnummer+" angewendet");
     if(stopRequested)throw Error("Stapel wurde angehalten");
@@ -628,15 +654,25 @@
       row.id+":"+Date.now();
     await rememberUnverified({id:row.id,artikelnummer:row.artikelnummer,
       reason:"Speichern begonnen; Bestätigung steht aus",at:Date.now(),pending:true});
+    if(stopRequested){
+      await forgetUnverified(row.artikelnummer);
+      throw Error("Stapel wurde vor dem Speichern gestoppt");
+    }
     await log("Speichere #"+row.artikelnummer+" ausdrücklich als Entwurf",{
       phase:"saving",saveAttempt:{token:attemptToken,articleNumber:row.artikelnummer}
     });
+    if(stopRequested){
+      await forgetUnverified(row.artikelnummer);
+      await put({...state,phase:"filling",saveAttempt:null});
+      throw Error("Stapel wurde vor dem Speichern gestoppt");
+    }
     const click=await tabMessage(tab.id,{
       type:"SAVE_VINTED_DRAFT",attemptToken,articleNumber:row.artikelnummer
     },8500)
       .catch(e=>({uncertain:true,error:e.message}));
     if(click?.clicked===false){
       await forgetUnverified(row.artikelnummer);
+      await put({...state,saveAttempt:null});
       throw Error("Speichern nicht gestartet: "+(click.error||"Button fehlt")+
       (Array.isArray(click.available)?" · Buttons: "+JSON.stringify(click.available):""));
     }
@@ -670,17 +706,17 @@
       const sascha=await findSascha();
       const queue=state.queue;
       while(state.index<queue.length){
-        if(stopRequested){
+        if(stopRequested||state.stopRequested){
           await log("Stapel auf Wunsch gestoppt",{phase:"stopped",status:"stopped"});
           return;
         }
         const row=queue[state.index];
         await log("Beginne "+(state.index+1)+"/"+queue.length+
-          ": Artikel #"+row.artikelnummer,{currentId:row.id,phase:"starting"});
+          ": Artikel #"+row.artikelnummer,{currentId:row.id,vintedTabId:null,saveAttempt:null,pendingReviewWarnings:[],phase:"starting"});
         try{
           // If Chrome suspends the service worker DURING a save, never
           // automatically repeat that possibly successful operation.
-          await chrome.alarms.create(GUARD_ALARM,{when:Date.now()+180000});
+          await chrome.alarms.create(GUARD_ALARM,{when:Date.now()+360000});
           await single(row,sascha);
         }catch(e){
           const reason=e?.message||String(e);
@@ -696,8 +732,8 @@
             await log("ÜBERSPRUNGEN #"+row.artikelnummer+
               " – Formular unvollständig, NICHT gespeichert: "+reason+
               " · nächste Hose wird bearbeitet",{
-              skipped,index:state.index+1,currentId:null,phase:"ready",
-              error:null,pendingReviewWarnings:[]});
+              skipped,index:state.index+1,currentId:null,vintedTabId:null,saveAttempt:null,
+              phase:"ready",error:null,pendingReviewWarnings:[]});
             continue;
           }
           if(!stopRequested&&ambiguousSaveAtVerification(failedPhase,reason)){
@@ -726,7 +762,7 @@
           await chrome.alarms.clear(GUARD_ALARM);
           return;
         }
-        await put({...state,index:state.index+1,currentId:null,
+        await put({...cleanItemState(state),index:state.index+1,
           completed:[...state.completed,row.id],phase:"ready"});
         if(stopRequested){
           await chrome.alarms.clear(GUARD_ALARM);
@@ -764,11 +800,11 @@
     const current=await getState();
     if(!current||current.status!=="running")return;
     if(busy)return; // Current item is actively being processed.
-    if(alarm.name===NEXT_ALARM&&current.phase==="ready"){
+    if(current.phase==="ready"&&!current.stopRequested){
       state=current;
       void run();return;
     }
-    if(alarm.name===GUARD_ALARM && current.phase==="ready")return;
+    if(current.phase==="ready")return;
     if(current.phase!=="ready"){
       await put({...current,status:"error",phase:"interrupted",
         error:"Chrome hat den Stapel während der aktuellen Hose unterbrochen. "+
@@ -777,6 +813,14 @@
           "Sicherheitsstopp: Unterbrochenen Speichervorgang nicht automatisch wiederholen."
         ].slice(-75)});
     }
+  });
+
+  // A browser restart can clear alarms. Resume only a checkpoint between
+  // items; never repeat an interrupted fill or an uncertain Save.
+  chrome.runtime.onStartup?.addListener(async()=>{
+    const current=await getState();
+    if(current?.status==="running"&&current.phase==="ready"&&!current.stopRequested)
+      void run();
   });
 
   chrome.runtime.onMessage.addListener((msg,_sender,sendResponse)=>{
@@ -905,8 +949,13 @@
       return true;
     }
     if(msg?.type!=="START_VINTED_BATCH")return false;
+    if(busy||starting){
+      sendResponse({success:false,error:"Es läuft bereits ein Stapel oder der Start wird vorbereitet."});
+      return false;
+    }
+    starting=true;
+    stopRequested=false;
     (async()=>{
-      if(busy)throw Error("Es läuft bereits ein Stapel");
       const prior=await getState();
       if(prior?.status==="running")
         throw Error("Ein früherer Stapel ist möglicherweise noch aktiv. "+
@@ -924,8 +973,7 @@
       // Recover confirmed rows from the previous batch state as well,
       // including users who upgraded from older extension versions.
       const pending=prior?.queue?.[prior?.index];
-      if(pending&&(prior?.saveAttempt ||
-        ["saving","verifying","awaiting_confirmation","interrupted"].includes(prior?.phase)))
+      if(pendingSaveForRow(prior,pending))
         known.add(Number(pending.artikelnummer));
       for(const item of prior?.unverified||[])if(item?.artikelnummer)
         known.add(Number(item.artikelnummer));
@@ -936,9 +984,10 @@
       const queue=ordered.filter(row=>!known.has(row.artikelnummer));
       if(!queue.length)throw Error("Keine unbestätigten Hosen mehr in diesem Stapel. "+
         "Bereits bestätigte Artikel werden nicht doppelt angelegt.");
-      stopRequested=false;
+      if(stopRequested)throw Error("Stapelstart wurde angehalten");
       await chrome.alarms.clear(NEXT_ALARM);
       await chrome.alarms.clear(GUARD_ALARM);
+      if(stopRequested)throw Error("Stapelstart wurde angehalten");
       await put({status:"running",phase:"ready",startedAt:Date.now(),queue,
         allowEstimatedSizes:msg.allowEstimatedSizes===true,
         continueOnUnverifiedSave:msg.continueOnUnverifiedSave===true,
@@ -948,9 +997,11 @@
             queue[0].artikelnummer+" (bereits bestätigte übersprungen), "+
             "nur als Entwurf, keine Veröffentlichung"
         ],error:null,stopRequested:false});
+      await chrome.alarms.create(NEXT_ALARM,{when:Date.now()+30000});
       sendResponse({success:true,count:queue.length,state});
       void run();
-    })().catch(e=>sendResponse({success:false,error:e.message}));
+    })().catch(e=>sendResponse({success:false,error:e.message}))
+      .finally(()=>{starting=false;});
     return true;
   });
   // For Node regression tests. No exposed methods in production pages.
@@ -960,5 +1011,6 @@
       formFailureMessage,draftSizeSummary,reviewableEstimatedSize,
       continuationRows,recoverablePreSaveFormFailure,skippableUnfilledForm,
       validSaveReceipt,storedSaveReceipt,
-      ambiguousSaveAtVerification,unverifiedArticleNumbers,preflightCategory,correctedDraft};
+      ambiguousSaveAtVerification,unverifiedArticleNumbers,preflightCategory,correctedDraft,
+      readWithRetry,cleanItemState,pendingSaveForRow};
 })();
