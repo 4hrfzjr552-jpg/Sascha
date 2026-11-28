@@ -54,7 +54,7 @@
           type: "LIST_VINTED_DRAFTS",
           includeEligiblePants: request.includeEligiblePants === true,
         },
-        "*"
+        window.location.origin
       );
 
       return true; // Async response
@@ -68,7 +68,8 @@
           event.source === window &&
           event.data &&
           event.data.source === "sascha-ai" &&
-          event.data.type === "VINTED_DRAFT_DATA"
+          event.data.type === "VINTED_DRAFT_DATA" &&
+          (!targetDraftId || !event.data.draftId || event.data.draftId === targetDraftId)
         ) {
           if (timer) clearTimeout(timer);
           window.removeEventListener("message", handleResponse);
@@ -110,7 +111,7 @@
           type: "GET_VINTED_DRAFT",
           draftId: targetDraftId,
         },
-        "*"
+        window.location.origin
       );
 
       return true; // Async response
