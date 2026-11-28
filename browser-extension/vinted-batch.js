@@ -381,7 +381,7 @@
         throw Error("Aktuelle Hosenliste aus Sascha AI nicht verfügbar: "+
           (response?.error||"Keine gültige Antwort"));
       return response.payload;
-    });
+    },{shouldStop:()=>false});
   }
   // An earlier version stored a one-item queue (0/1). After the user
   // confirms that existing draft in Vinted, discover the subsequent
@@ -819,8 +819,24 @@
   // items; never repeat an interrupted fill or an uncertain Save.
   chrome.runtime.onStartup?.addListener(async()=>{
     const current=await getState();
-    if(current?.status==="running"&&current.phase==="ready"&&!current.stopRequested)
+    if(current?.status!=="running")return;
+    if(current.stopRequested){
+      await put({...current,status:"stopped",phase:"stopped",
+        error:"Stapel wurde vor dem Browser-Neustart angehalten."});
+      return;
+    }
+    if(current.phase==="ready"){
+      await chrome.alarms.create(NEXT_ALARM,{when:Date.now()+30000});
       void run();
+      return;
+    }
+    if(["saving","verifying"].includes(current.phase)&&current.saveAttempt){
+      await put({...current,status:"awaiting_confirmation",phase:"awaiting_confirmation",
+        error:"Browser während Speicherung neu gestartet. Entwurf prüfen; nicht erneut senden."});
+      return;
+    }
+    await put({...current,status:"error",phase:"interrupted",
+      error:"Browser während eines Artikels neu gestartet. Formular und Entwürfe prüfen."});
   });
 
   chrome.runtime.onMessage.addListener((msg,_sender,sendResponse)=>{
