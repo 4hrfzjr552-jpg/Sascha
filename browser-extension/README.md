@@ -1,6 +1,14 @@
-# Sascha AI → Vinted Assistant 3.26
+# Sascha AI → Vinted Assistant 3.29
 
 Die Chrome-Erweiterung übernimmt einen vollständigen Entwurf aus Sascha AI in die geöffnete Vinted-Verkaufsmaske. **Sie veröffentlicht und speichert nichts automatisch.** Alle Angaben vor dem Speichern prüfen.
+
+## Stabilitätsupdate 3.29.0
+
+- Vorübergehende Fehler bei der Übertragung von Artikelliste und vollständigem Entwurf werden begrenzt erneut versucht. Kein wiederholter Speicherklick.
+- Speicher-Token, Tab-ID und offene Prüfhinweise werden beim Artikelwechsel zurückgesetzt; ein alter Token blockiert keine neue Hose.
+- Doppelter Stapelstart wird blockiert. Ein Sicherheitsalarm sichert auch den ersten Start ab; nach Browser-Neustart kann ein sicherer Zwischenstand fortgesetzt werden.
+- Stopps unmittelbar vor dem Speichern werden nochmals geprüft. Unklare Speichervorgänge bleiben von erneuten Übertragungen ausgeschlossen.
+- Nur Entwürfe, keine automatische Veröffentlichung. Die Nutzung externer Automatisierung auf Vinted setzt die Erlaubnis von Vinted voraus. Vor Veröffentlichung tatsächliche Fotos, Größe, Zustand und Echtheit prüfen.
 
 ## Neuentwicklung (v3)
 
@@ -39,7 +47,7 @@ Die folgende Zuordnung stammt aus realen Vinted-Katalog-Suchergebnissen und ist 
 2. ZIP entpacken und den **Ordner \`browser-extension\`** an einem festen Ort behalten.
 3. In Chrome \`chrome://extensions/\` öffnen und den Entwicklermodus aktivieren.
 4. „Entpackte Erweiterung laden“ wählen und den Ordner \`browser-extension\` auswählen.
-5. Vinted und Sascha AI **neu laden**. Im Popup muss **3.26.0** stehen.
+5. Vinted und Sascha AI **neu laden**. Im Popup muss **3.29.0** stehen.
 
 **Updates:** Neue Dateien in denselben entpackten Erweiterungsordner kopieren, unter \`chrome://extensions/\` „Neu laden“ klicken und den Vinted-Tab aktualisieren. Nur „Download ZIP“ auszuführen aktualisiert die installierte Erweiterung nicht. Es ist weder \`git pull\` noch das Mergen eines GitHub-PR erforderlich, wenn die Version bereits in \`main\` liegt.
 
