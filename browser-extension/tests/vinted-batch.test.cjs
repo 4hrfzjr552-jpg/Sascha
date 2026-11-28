@@ -703,3 +703,39 @@ test("post-batch reconciliation confirms exact found draft without another uploa
   assert.equal(box.store.vintedBatchState.unverified.length,0);
   assert.deepEqual(Array.from(box.store.vintedBatchState.warnings),["size review"]);
 });
+
+
+test("read-only retries recover temporary failures without extra successful calls", async()=>{
+  const {api}=batchApi();
+  let calls=0;
+  const value=await api.readWithRetry(async()=>{
+    if(++calls<3)throw Error("temporary");
+    return "ready";
+  },{attempts:3,pauseMs:1});
+  assert.equal(value,"ready");
+  assert.equal(calls,3);
+});
+test("read retry respects cancellation",async()=>{
+  const {api}=batchApi();
+  let calls=0;
+  await assert.rejects(api.readWithRetry(async()=>{calls++;},{shouldStop:()=>true}),/angehalten/);
+  assert.equal(calls,0);
+});
+test("advancing clears the previous article's save token, tab and review warnings",()=>{
+  const {api}=batchApi();
+  const old={index:1,currentId:"old",vintedTabId:4,saveAttempt:{articleNumber:7},pendingReviewWarnings:["old"],completed:["old"]};
+  const next=api.cleanItemState(old);
+  assert.equal(next.saveAttempt,null);
+  assert.equal(next.vintedTabId,null);
+  assert.equal(next.currentId,null);
+  assert.equal(next.pendingReviewWarnings.length,0);
+  assert.equal(next.completed[0],"old");
+  assert.equal(old.saveAttempt.articleNumber,7);
+});
+test("a stale save token cannot exclude the next unsaved article",()=>{
+  const {api}=batchApi();
+  const next={id:"new",artikelnummer:8};
+  assert.equal(api.pendingSaveForRow({currentId:"new",phase:"failed",saveAttempt:{articleNumber:7}},next),false);
+  assert.equal(api.pendingSaveForRow({currentId:"new",phase:"saving",saveAttempt:{articleNumber:8}},next),true);
+  assert.equal(api.pendingSaveForRow({currentId:null,phase:"ready",saveAttempt:{articleNumber:8}},next),false);
+});
