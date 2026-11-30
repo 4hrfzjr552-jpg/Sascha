@@ -11,6 +11,7 @@ import {
 import { getSignedImageUrl } from "./supabase";
 import { freshVintedImageSource, prepareVintedImageDataUrl } from "./vintedImageTransfer";
 import { vintedListingPhotos } from "./listingPhotos";
+import { enhanceOriginalPhoto } from "./photoEnhance";
 
 /**
  * Checks whether a PantItem is eligible for preparing a Vinted draft.
@@ -67,9 +68,7 @@ export function createVintedDraftFromPant(
     pantId: pant.id,
     artikelnummer: pant.artikelnummer?.trim() || undefined,
     title: result.title || "",
-    description: pant.fitpicApproved && pant.fitpic
-      ? `${result.description || ""}\n\nHinweis: Titelbild ist ein KI-generiertes Tragebeispiel. Originalfotos folgen.`
-      : result.description || "",
+    description: result.description || "",
     price: defaultPrice,
     brand: detected.brand || "",
     model: detected.model || "",
@@ -140,8 +139,7 @@ export async function getVintedDraftPayload(
   }
 
   if (activePant && activePant.images) {
-    [...(activePant.fitpicApproved && activePant.fitpic ? [activePant.fitpic] : []),
-      ...activePant.images, ...(activePant.flatlays || []).map(entry => entry.image)].forEach((img) => {
+    vintedListingPhotos(activePant).forEach((img) => {
       if (img.id) {
         pantImagesMap.set(img.id, {
           dataUrl: img.dataUrl || "",
@@ -152,32 +150,11 @@ export async function getVintedDraftPayload(
     });
   }
 
-  // Determine list of image IDs to hydrate
-  let targetImageIds = draft.imageIds || [];
-
-  // A previously prepared draft can predate a newly approved Flatlay.
-  // Reflect the seller's current explicit approval and never retain
-  // a disabled/stale AI image through old imageIds.
-  if (activePant?.flatlays?.length && draft.status !== "saved") {
-    targetImageIds = vintedListingPhotos(activePant).map(img => img.id);
-  }
-
-  // Fallback 1: If draft.imageIds is empty or unmapped, fall back to draft.imageRefs
-  if (targetImageIds.length === 0 && draft.imageRefs && draft.imageRefs.length > 0) {
-    targetImageIds = draft.imageRefs.map((r) => r.id);
-  }
-
-  // Fallback 2: If draft has no image references but pant has images, fall back to all pant image IDs
-  if (targetImageIds.length === 0 && activePant && activePant.images && activePant.images.length > 0) {
-    targetImageIds = vintedListingPhotos(activePant).map(img => img.id);
-  }
-
-  // Reject an old draft's fitpic reference if it was never approved.
-  // This also protects previously generated bad fitpics after deployment.
-  if (activePant && !activePant.fitpicApproved) {
-    // Covers stale old draft references even when the fitpic was discarded.
-    targetImageIds = targetImageIds.filter((id) => !id.startsWith("fitpic-"));
-  }
+  // Use real originals even for drafts prepared before this change.
+  const targetImageIds = activePant
+    ? vintedListingPhotos(activePant).map(img => img.id)
+    : (draft.imageIds?.length ? draft.imageIds : (draft.imageRefs || []).map(r => r.id))
+        .filter(id => !/^(fitpic|flatlay)-/.test(id)).slice(0, 4);
 
   // Fetch staged bulk images from IndexedDB if needed
   let bulkImagesMap = new Map<string, string>();
@@ -267,7 +244,7 @@ export async function getVintedDraftPayload(
       try {
         return {
           ...img,
-          dataUrl: await prepareVintedImageDataUrl(img.dataUrl),
+          dataUrl: (await enhanceOriginalPhoto({ ...img, name: img.name || `Foto ${index + 1}`, dataUrl: await prepareVintedImageDataUrl(img.dataUrl), size: 0 })).dataUrl,
         };
       } catch (err: any) {
         console.warn(
@@ -312,7 +289,7 @@ export async function getVintedDraftPayload(
     pantId: draft.pantId,
     artikelnummer: draft.artikelnummer,
     title: draft.title,
-    description: draft.description,
+    description: draft.description.replace(/\n\nHinweis: Titelbild ist ein KI-generiertes Tragebeispiel\. Originalfotos folgen\.$/, ""),
     price: resolvedPrice,
     brand: draft.brand,
     model: draft.model,
