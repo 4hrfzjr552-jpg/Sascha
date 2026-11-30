@@ -1,3 +1,5 @@
+import { enhanceOriginalPhoto } from "./photoEnhance";
+import { getSignedImageUrl } from "./supabase";
 import { PantItem } from "../types";
 import { vintedListingPhotos } from "./listingPhotos";
 
@@ -60,7 +62,9 @@ export async function shareVintedPhotos(
 
     for (let i = 0; i < photos.length; i++) {
       const img = photos[i];
-      const response = await fetch(img.dataUrl);
+      const source = img.storagePath ? (await getSignedImageUrl(img.storagePath)) || img.dataUrl : img.dataUrl;
+      const corrected = await enhanceOriginalPhoto({ ...img, dataUrl: source });
+      const response = await fetch(corrected.dataUrl);
       if (!response.ok) {
         throw new Error(
           `Foto #${i + 1} konnte nicht geladen werden (${response.statusText || response.status}).`
