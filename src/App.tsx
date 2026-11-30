@@ -45,7 +45,6 @@ import {
   appendKeywordsToDescription,
 } from "./lib/titleUtils";
 import { sortPantsByArticleNumber, isValidArticleNumber } from "./lib/articleNumberUtils";
-import { generatePantFitpic, fitpicVariationForPant, type FitpicGenerationOptions } from "./lib/fitpic";
 import { SALE_STATUS_OPTIONS, getSaleStatusLabel } from "./lib/saleStatus";
 import { planBulkSaleStatusChange, type BulkStatusScope } from "./lib/bulkSaleStatus";
 import { isPantMissingMeasurements } from "./lib/measurementUtils";
@@ -96,7 +95,6 @@ export default function App() {
 
   // App data state
   const [pants, setPants] = useState<PantItem[]>([]);
-  const [fitpicBusyIds, setFitpicBusyIds] = useState<string[]>([]);
   const [expenses, setExpenses] = useState<ExpenseItem[]>([]);
   const [vintedDrafts, setVintedDrafts] = useState<VintedDraftData[]>([]);
   const [customPrompt, setCustomPrompt] = useState<string>(DEFAULT_VINTED_PROMPT);
@@ -798,7 +796,6 @@ export default function App() {
   const analyzeSinglePant = async (
     targetPant: PantItem,
     promptToUse: string,
-    createFitpic = false
   ): Promise<boolean> => {
     // A missing article number can be read from the fifth bag photo.
     if (!targetPant.artikelnummer?.trim() && targetPant.images.length !== 5) {
@@ -894,29 +891,7 @@ export default function App() {
         updatedAt: Date.now(),
       };
 
-      // A fitpic is a separate illustration; it does not count towards the
-      // five original photos or interfere with article-number recognition.
-      let completedPant = donePant;
-      if (createFitpic) {
-        try {
-          const generated = await generatePantFitpic(donePant, session?.access_token || "");
-          completedPant = {
-            ...donePant,
-            fitpic: generated.fitpic,
-            fitpicApproved: false,
-            fitpicVariation: generated.variation,
-            fitpicError: undefined,
-          };
-        } catch (error: any) {
-          completedPant = {
-            ...donePant,
-            fitpicVariation: fitpicVariationForPant(donePant),
-            fitpicError: error?.message || "Fitpic konnte nicht erstellt werden.",
-          };
-          console.warn("Fitpic generation failed; listing still completed:", error);
-        }
-      }
-      await handleUpdatePant(completedPant);
+      await handleUpdatePant(donePant);
       return true;
     } catch (err: any) {
       console.error("Client side pant analysis exception:", err);
@@ -934,36 +909,12 @@ export default function App() {
   // Card trigger handler for single analysis
   const handleAnalyzeFromCard = async (pant: PantItem) => {
     if (isBatchRunning) return;
-    // The normal listing button should not silently incur paid FLUX
-    // generations without review of front/back and inventory photos.
-    // The explicit Fitpic button handles FLUX cost confirmation.
-    const success = await analyzeSinglePant(pant, customPrompt, false);
+    const success = await analyzeSinglePant(pant, customPrompt);
     if (success) {
       showToast(`Anzeige für Hose #${pant.number} fertiggestellt!`, "success");
     }
   };
 
-  const handleGenerateFitpic = async (pant: PantItem, options:FitpicGenerationOptions) => {
-    if (fitpicBusyIds.includes(pant.id)) return;
-    setFitpicBusyIds((prev) => [...prev, pant.id]);
-    try {
-      const generated = await generatePantFitpic(pant, session?.access_token || "", options);
-      await handleUpdatePant({
-        ...pant,
-        fitpic: generated.fitpic,
-        fitpicApproved: false,
-        fitpicVariation: generated.variation,
-        fitpicError: undefined,
-      });
-      showToast(`Fitpic für Hose #${pant.number} erstellt!`, "success");
-    } catch (error: any) {
-      const message = error?.message || "Fitpic konnte nicht erstellt werden.";
-      await handleUpdatePant({ ...pant, fitpicVariation: fitpicVariationForPant(pant), fitpicError: message });
-      showToast(message, "error");
-    } finally {
-      setFitpicBusyIds((prev) => prev.filter((id) => id !== pant.id));
-    }
-  };
 
   // Export handlers
   const handleExportJson = () => {
@@ -1875,8 +1826,6 @@ export default function App() {
               onDelete={(id) => setPantToDeleteId(id)}
               onDuplicate={handleDuplicatePant}
               onAnalyze={handleAnalyzeFromCard}
-              onGenerateFitpic={handleGenerateFitpic}
-              isGeneratingFitpic={fitpicBusyIds.includes(pant.id)}
               onSaleStatusChange={handleSaleStatusChange}
               onEditSale={(p) => setPantForSaleModalId(p.id)}
               isAnalyzingAny={isBatchRunning}
