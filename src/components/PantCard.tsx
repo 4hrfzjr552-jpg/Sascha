@@ -23,15 +23,10 @@ import {
   ImageIcon,
   Share2,
   Download,
-  Wand2,
-} from "lucide-react";
-import { FlatlayEditModal } from "./FlatlayEditModal";
-import { BACKGROUND_OPTIONS, generateJeansFlatlay, type BeautifyBackground, type BeautifyMode, type BeautifyResult } from "../lib/flatlay";
-import { FLUX_BASE_COST_USD, FLUX_RESERVED_USD, FLUX_FITPIC_RESERVED_USD, capCanReserve, getLocalFluxCap, getLocalFluxUsage, type ImageProvider, type FluxProvider } from "../lib/fluxBudget";
-import { selectFitpicReferenceIndices, type TryonView } from "../lib/fitpicReferences";
 import type { FitpicGenerationOptions } from "../lib/fitpic";
-import { defaultListingPhotoRole, modeForListingRole, summarizeListingRoles, type ListingPhotoRole } from "../lib/flatlayBatchRoles";
 import { compressImageFile } from "../lib/imageCompressor";
+import { enhanceOriginalPhoto } from "../lib/photoEnhance";
+import { getSignedImageUrl } from "../lib/supabase";
 import { vintedListingPhotos } from "../lib/listingPhotos";
 import { getVintedPhotoFileName, shareVintedPhotos } from "../lib/vintedShare";
 import { formatTitleWithArticleNumber } from "../lib/titleUtils";
@@ -66,8 +61,6 @@ export const PantCard: React.FC<PantCardProps> = ({
   onDelete,
   onDuplicate,
   onAnalyze,
-  onGenerateFitpic,
-  isGeneratingFitpic = false,
   onSaleStatusChange,
   onEditSale,
   isAnalyzingAny,
@@ -84,74 +77,6 @@ export const PantCard: React.FC<PantCardProps> = ({
   const [isPreparingPhotos, setIsPreparingPhotos] = useState(false);
   const [isDownloadingPhotos, setIsDownloadingPhotos] = useState(false);
   const [shareError, setShareError] = useState<string | null>(null);
-  const [flatlayEditor, setFlatlayEditor] = useState<{ imageId: string; mode: BeautifyMode } | null>(null);
-  const flatlaySource = pant.images.find(img => img.id === flatlayEditor?.imageId) || null;
-  const [bulkBusy, setBulkBusy] = useState(false);
-  const [bulkBackground, setBulkBackground] = useState<BeautifyBackground>("rug");
-  const [bulkProvider,setBulkProvider] = useState<ImageProvider>("flux-klein");
-  const [fitpicProvider,setFitpicProvider] = useState<FluxProvider>("flux-klein");
-  const [fitpicView,setFitpicView] = useState<TryonView>("front");
-  const [fitpicChecks,setFitpicChecks] = useState({view:false,identity:false,transparency:false});
-  const [bulkMode, setBulkMode] = useState<"flatlay" | "auto" | "background">("flatlay");
-  const [photoRoles,setPhotoRoles] = useState<Record<string,ListingPhotoRole>>(()=>{
-    try {
-      const stored=JSON.parse(window.localStorage.getItem("sascha-flatlay-photo-roles-"+pant.id)||"{}");
-      return stored && typeof stored==="object" && !Array.isArray(stored) ? stored : {};
-    } catch {return {};}
-  });
-  const getPhotoRole=(img:PantImage,index:number):ListingPhotoRole=>{
-    const saved=photoRoles[img.id];
-    return saved==="front"||saved==="back"||saved==="detail"||saved==="skip"
-      ? saved : defaultListingPhotoRole(index,pant.images.length);
-  };
-  const changePhotoRole=(img:PantImage,role:ListingPhotoRole)=>{
-    const next={...photoRoles,[img.id]:role};
-    setPhotoRoles(next);
-    try {window.localStorage.setItem("sascha-flatlay-photo-roles-"+pant.id,JSON.stringify(next));}
-    catch{/* No persistence, selection works during this session */}
-  };
-  const startFluxFitpic=()=>{
-    if(!onGenerateFitpic||isGeneratingFitpic)return;
-    const roles=Object.fromEntries(pant.images.map((img,index)=>[img.id,getPhotoRole(img,index)]));
-    let selected;
-    try{
-      selected=selectFitpicReferenceIndices(pant.images.map(img=>img.id),roles,fitpicView);
-    }catch(e:any){
-      window.alert(e?.message || "Bitte Originalfotos zuordnen.");
-      return;
-    }
-    const estimate=FLUX_FITPIC_RESERVED_USD[fitpicProvider];
-    if(!capCanReserve(getLocalFluxUsage(),getLocalFluxCap(),estimate)){
-      window.alert("Dein lokales FLUX-Budget reicht für dieses Fitpic nicht. Bitte im Einzelbildeditor das Monatsbudget anpassen.");
-      return;
-    }
-    const wording=fitpicView==="back"?"von HINTEN mit den echten Gesäßtaschen":"von VORNE mit der echten Vorderseite";
-    if(!window.confirm(
-      `Ein FLUX-Fitpic ${wording} erstellen? Modell: ${fitpicProvider}, ${selected.length} echte Referenzbilder. `+
-      `Kostenrahmen ca. ${estimate.toFixed(3)} pro Versuch (Schätzung, BFL-Guthaben entscheidend). `+
-      "Nur EIN kostenpflichtiger Versuch, keine automatische KI-Prüfung. " +
-      "Stimmen die gewählten Foto-Rollen (unten) und sind Tütenbilder ausgeschlossen? " +
-      "Das Bild ist eine KI-Simulation und muss vor Vinted auf Originaltreue geprüft werden?"
-    ))return;
-    setFitpicChecks({view:false,identity:false,transparency:false});
-    onGenerateFitpic(pant,{provider:fitpicProvider,view:fitpicView,roles});
-  };
-
-  const [bulkProgress, setBulkProgress] = useState<{done:number;total:number;errors:string[]}|null>(null);
-  const [batchChecks,setBatchChecks]=useState<Record<string,{side:boolean;identity:boolean;bends:boolean;hems:boolean}>>({});
-  const canApproveBatch=(entry:{sourceImageId:string;mode?:string;provider?:string;approved:boolean}):boolean=>{
-    if(entry.approved || entry.provider==="local" || entry.mode==="natural")return true;
-    const c=batchChecks[entry.sourceImageId];
-    return Boolean(c?.side && c?.identity &&
-      (entry.mode!=="flatlay" || (c?.bends && c?.hems)));
-  };
-  const setBatchCheck=(id:string,key:"side"|"identity"|"bends"|"hems",checked:boolean)=>{
-    setBatchChecks(old=>{
-      const current=old[id] ?? {side:false,identity:false,bends:false,hems:false};
-      return {...old,[id]:{...current,[key]:checked}};
-    });
-  };
-  const bulkStop = useRef(false);
 
   // Download the listing gallery as a single uncompressed ZIP (no browser multi-download prompt).
   const handleDownloadPhotos = async () => {
@@ -166,7 +91,10 @@ export const PantCard: React.FC<PantCardProps> = ({
         return n >>> 0;
       });
       for (let i = 0; i < photos.length; i++) {
-        const response = await fetch(photos[i].dataUrl);
+        const original = photos[i];
+        const source = original.storagePath ? (await getSignedImageUrl(original.storagePath)) || original.dataUrl : original.dataUrl;
+        const corrected = await enhanceOriginalPhoto({ ...original, dataUrl: source });
+        const response = await fetch(corrected.dataUrl);
         if (!response.ok) throw new Error("Foto " + (i + 1) + " konnte nicht geladen werden.");
         const blob = await response.blob();
         const bytes = new Uint8Array(await blob.arrayBuffer());
@@ -304,106 +232,6 @@ export const PantCard: React.FC<PantCardProps> = ({
     }
   };
 
-  // Store AI variants separately: Original images are never edited or deleted
-  // by these actions. A failed generation has no effect on gallery state.
-  const handleAcceptFlatlay = (result: BeautifyResult) => {
-    if (!flatlaySource || !pant.images.some(img => img.id === flatlaySource.id)) return;
-    onUpdate({
-      ...pant,
-      flatlays: [
-        ...(pant.flatlays || []).filter(f => f.sourceImageId !== flatlaySource.id),
-        { sourceImageId: flatlaySource.id, image: result.image, approved: true,
-          mode: result.operation, kind: result.kind, background: result.background, provider: result.provider },
-      ],
-      updatedAt: Date.now(),
-    });
-    setFlatlayEditor(null);
-  };
-
-  // Main button creates full-jeans flatlays; detail photos stay close-ups.
-  // Seller explicitly verifies front/back/detail/skip BEFORE any paid request.
-  // Separate free local tone correction and background-only remain available.
-  const handleBatchPhotos = async (
-    mode: "flatlay" | "auto" | "background",
-    selectedBackground?: BeautifyBackground,
-  ) => {
-    if (bulkBusy || isAnalyzing || isCompressing) return;
-    const plan=pant.images
-      .slice(0,pant.images.length===5?4:5)
-      .map((image,index)=>({image,role:getPhotoRole(image,index)}))
-      .filter(item=>item.role!=="skip");
-    if(!plan.length){
-      setBulkProgress({done:0,total:0,errors:["Bitte mindestens ein echtes Produktfoto auswählen."]});
-      return;
-    }
-    const eligible=plan.map(x=>x.image);
-    const choice=selectedBackground||bulkBackground;
-    const roles=summarizeListingRoles(plan.map(x=>x.role));
-    const isPaid=mode!=="auto";
-    const estimate=bulkProvider==="gemini" ? "unbekannt (Gemini)" :
-      "$"+(FLUX_RESERVED_USD[bulkProvider]*eligible.length).toFixed(2)+" (konservativ geschätzt)";
-    if(isPaid && bulkProvider!=="gemini" &&
-       !capCanReserve(getLocalFluxUsage(),getLocalFluxCap(),FLUX_RESERVED_USD[bulkProvider]*eligible.length)){
-      setBulkMode(mode);
-      setBulkProgress({done:0,total:eligible.length,errors:[
-        "Dein lokales FLUX-Monatsbudget reicht für diesen gesamten Durchlauf nicht. Im Fotoeditor kannst du das Budget anpassen. Beim Anbieter gilt dein Prepaid-Guthaben als Ausgabengrenze."
-      ]});
-      return;
-    }
-    const confirmation=mode==="flatlay"
-      ? `FLATLAY-BEARBEITUNG: ${roles.front}× Vorderseite, ${roles.back}× Rückseite, ${roles.detail}× Detailfoto. ${eligible.length} Fotos insgesamt, Anbieter: ${bulkProvider}. Hintergrund: ${BACKGROUND_OPTIONS.find(x=>x.value===choice)?.label||choice}. Geschätzter Kostenrahmen: ${estimate}. Ganze Jeans erhalten die Vorgabe „2 Knicke pro Bein, Säume berühren sich“, Detailfotos bleiben Nahaufnahmen. FLUX zeichnet neu: exakte Markierungen sind NICHT garantiert. Je Foto ein kostenpflichtiger Versuch, danach manuelle Freigabe. Fortfahren?`
-      : mode==="background"
-      ? `Den Hintergrund von ${eligible.length} Produktfotos auf „${BACKGROUND_OPTIONS.find(x=>x.value===choice)?.label||choice}“ ändern? Anbieter: ${bulkProvider}. Kostenschätzung: ${estimate}. Pro Bild ein kostenpflichtiger Versuch, anschließend manuelle Freigabe. Originale und Tütenfoto bleiben erhalten.`
-      : `${eligible.length} echte Produktfotos sanft bei Licht/Kontrast optimieren? Keine neuen Hosen, keine KI-Kosten. Ergebnisse müssen anschließend freigegeben werden.`;
-    if(!window.confirm(confirmation))return;
-
-    bulkStop.current=false;
-    setBatchChecks({});
-    setBulkMode(mode);
-    setBulkBusy(true);
-    const errors:string[]=[];
-    let finished=0;
-    let updated=[...(pant.flatlays||[])];
-    setBulkProgress({done:0,total:eligible.length,errors:[]});
-    try{
-      for(const {image,role} of plan) {
-        if(bulkStop.current)break;
-        try {
-          const requestedMode=mode==="flatlay"?modeForListingRole(role):mode;
-          if(!requestedMode)continue;
-          const result=await generateJeansFlatlay(image,pant,{
-            mode:requestedMode,
-            background:mode==="auto"?"original":choice,
-            provider:isPaid?bulkProvider:undefined,
-            sourceView:role==="front"||role==="back"?role:undefined,
-          });
-          updated=[
-            ...updated.filter(f=>f.sourceImageId!==image.id),
-            {sourceImageId:image.id,image:result.image,approved:false,
-              mode:result.operation,kind:result.kind,background:result.background,
-              provider:result.provider},
-          ];
-        }catch(e:any){
-          const message=e?.message||"Bildbearbeitung fehlgeschlagen";
-          errors.push(`Foto #${pant.images.findIndex(img=>img.id===image.id)+1}: ${message}`);
-          // Any unexpected paid-photo failure is enough to halt the batch.
-          // The provider may already have charged the first request, even if
-          // our app did not receive its image. Never bill the next 3 photos
-          // after a transport/polling/processing failure.
-          if(isPaid) {
-            errors.push("Bezahlten Durchlauf nach diesem Fehler gestoppt, um weitere FLUX-Kosten zu vermeiden. Bitte zuerst den einzelnen Fehler prüfen.");
-            finished++;
-            setBulkProgress({done:finished,total:eligible.length,errors:[...errors]});
-            break;
-          }
-        }
-        finished++;
-        setBulkProgress({done:finished,total:eligible.length,errors:[...errors]});
-      }
-      // Original photos unaffected; pending AI variants are never published.
-      await Promise.resolve(onUpdate({...pant,flatlays:updated,updatedAt:Date.now()}));
-    }finally{setBulkBusy(false);}
-  };
 
   // Delete an image
   const handleDeleteImage = (imageId: string) => {
@@ -515,7 +343,7 @@ export const PantCard: React.FC<PantCardProps> = ({
 
   const isCollapsed = Boolean(pant.isCollapsed);
   const isAnalyzing = pant.status === "analyzing";
-  const firstPhoto = (pant.fitpicApproved ? pant.fitpic?.dataUrl : undefined) || (pant.images.length > 0 ? pant.images[0].dataUrl : null);
+  const firstPhoto = pant.images.length > 0 ? pant.images[0].dataUrl : null;
 
   return (
     <div
@@ -530,13 +358,6 @@ export const PantCard: React.FC<PantCardProps> = ({
           : "border-stone-200 dark:border-stone-800"
       }`}
     >
-      <FlatlayEditModal
-        pant={pant}
-        image={flatlaySource}
-        initialMode={flatlayEditor?.mode || "auto"}
-        onClose={() => setFlatlayEditor(null)}
-        onAccept={handleAcceptFlatlay}
-      />
       {/* COLLAPSED HEADER / COMPACT SUMMARY ROW */}
       <div
         className="flex items-center justify-between gap-2 px-3 py-2.5 sm:px-4 sm:py-3 cursor-pointer hover:bg-stone-50 dark:hover:bg-stone-800/50 transition-colors"
@@ -812,223 +633,7 @@ export const PantCard: React.FC<PantCardProps> = ({
               </div>
             )}
 
-            {/* Synthetic title image is separate from original source photos. */}
-            {(pant.fitpic || pant.fitpicError || (pant.status === "done" && onGenerateFitpic)) && (
-              <div className="mb-3 rounded-xl border border-stone-200 dark:border-stone-700 p-3 bg-stone-50 dark:bg-stone-800/60">
-                <div className="flex items-start gap-3 flex-wrap">
-                  {pant.fitpic && (
-                    <img
-                      src={pant.fitpic.dataUrl}
-                      alt="KI-generiertes Tragebeispiel zur Prüfung"
-                      className="h-60 w-44 max-w-full object-cover rounded-lg border border-stone-300 dark:border-stone-600"
-                    />
-                  )}
-                  <div className="flex-1 min-w-[160px] space-y-2">
-                    <div className="font-bold text-xs text-stone-900 dark:text-stone-100">
-                      {pant.fitpic ? pant.fitpicApproved ? "KI-Fitpic freigegeben" : "KI-Fitpic prüfen (noch nicht veröffentlicht)" : "KI-Fitpic als Titelbild"}
-                    </div>
-                    <p className="text-xs text-stone-600 dark:text-stone-300">
-                      Erst prüfen, ob Waschung, Schnitt und Details deiner Jeans stimmen. Nur freigegebene KI-Tragebeispiele werden vor den Originalfotos exportiert.
-                    </p>
-                    {pant.fitpicError && <p className="text-xs text-rose-700 dark:text-rose-300">{pant.fitpicError}</p>}
-                    {onGenerateFitpic && pant.status === "done" && (
-                      <div className="space-y-2">
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                          <label className="block text-xs font-semibold">
-                            Fitpic-Anbieter
-                            <select value={fitpicProvider} disabled={isGeneratingFitpic}
-                              onChange={e=>setFitpicProvider(e.target.value as FluxProvider)}
-                              className="w-full mt-1 px-2 py-2 rounded-lg border border-stone-300 dark:border-stone-600 bg-white dark:bg-stone-900">
-                              <option value="flux-klein">FLUX Klein · günstig</option>
-                              <option value="flux-pro">FLUX Pro · Qualität</option>
-                            </select>
-                          </label>
-                          <label className="block text-xs font-semibold">
-                            Das Fitpic soll zeigen
-                            <select value={fitpicView} disabled={isGeneratingFitpic}
-                              onChange={e=>setFitpicView(e.target.value as TryonView)}
-                              className="w-full mt-1 px-2 py-2 rounded-lg border border-stone-300 dark:border-stone-600 bg-white dark:bg-stone-900">
-                              <option value="front">Vorderseite · Spiegelselfie</option>
-                              <option value="back">Rückseite · Foto von hinten</option>
-                            </select>
-                          </label>
-                        </div>
-                        <p className="text-[11px] text-stone-600 dark:text-stone-300">
-                          Vor der Generierung jedes Originalfoto zuordnen. Tüte immer auf
-                          „Tüte / überspringen“ setzen, auch wenn sie nicht auf Platz 5 liegt.
-                          FLUX braucht keine Gemini-Credits. Je Versuch ca.
-                          $${FLUX_FITPIC_RESERVED_USD[fitpicProvider].toFixed(3)} vorgemerkt.
-                        </p>
-                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                          {pant.images.map((img,index)=>(
-                            <label key={img.id} className="rounded-lg border border-stone-200 dark:border-stone-700 p-1.5 text-[11px] font-semibold">
-                              <span className="flex gap-2 items-center mb-1">
-                                <img src={img.dataUrl} alt={`Foto ${index+1} auswählen`}
-                                  className="w-9 h-9 rounded object-cover"/>
-                                Foto #{index+1}
-                              </span>
-                              <select value={getPhotoRole(img,index)} disabled={isGeneratingFitpic}
-                                onChange={e=>changePhotoRole(img,e.target.value as ListingPhotoRole)}
-                                className="w-full rounded border border-stone-300 dark:border-stone-600 p-1.5 bg-white dark:bg-stone-900 text-stone-800 dark:text-stone-100">
-                                <option value="front">Ganz vorne</option>
-                                <option value="back">Ganz hinten</option>
-                                <option value="detail">Detail</option>
-                                <option value="skip">Tüte / überspringen</option>
-                              </select>
-                            </label>
-                          ))}
-                        </div>
-                        <button type="button" disabled={isGeneratingFitpic || isAnalyzing}
-                          onClick={startFluxFitpic}
-                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 text-xs font-semibold disabled:opacity-50">
-                          {isGeneratingFitpic ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Wand2 className="h-3.5 w-3.5" />}
-                          {isGeneratingFitpic ? "FLUX-Fitpic entsteht…" : pant.fitpic ? "Fitpic mit FLUX neu erstellen" : "FLUX-Fitpic erstellen"}
-                        </button>
-                      </div>
-                    )}
-                    {pant.fitpic && !pant.fitpicApproved && (
-                      <div className="space-y-2 rounded-xl border border-amber-300 dark:border-amber-800 p-2">
-                        <p className="text-[11px] font-bold text-amber-800 dark:text-amber-300">
-                          Fitpic ist KI-generiert, kein echtes Tragefoto. Vor Veröffentlichung prüfen:
-                        </p>
-                        {([
-                          ["view","Vorder-/Rückseite und sichtbare Taschen stimmen mit dem Original überein."],
-                          ["identity","Farbe, Waschung, Schnitt, Labels, Löcher und Gebrauchsspuren sind dieselben."],
-                          ["transparency","Mir ist klar, dass das Bild eine KI-Simulation ist und nicht den Zustand beweist."],
-                        ] as Array<[keyof typeof fitpicChecks,string]>).map(([key,label])=>(
-                          <label key={key} className="flex gap-2 items-start text-[11px] text-stone-800 dark:text-stone-200">
-                            <input type="checkbox" className="mt-0.5" checked={fitpicChecks[key]}
-                              onChange={e=>setFitpicChecks(old=>({...old,[key]:e.target.checked}))}/>
-                            <span>{label}</span>
-                          </label>
-                        ))}
-                        <button type="button"
-                          disabled={!fitpicChecks.view||!fitpicChecks.identity||!fitpicChecks.transparency}
-                          onClick={()=>{
-                            if(fitpicChecks.view&&fitpicChecks.identity&&fitpicChecks.transparency)
-                              onUpdate({...pant,fitpicApproved:true,fitpicError:undefined});
-                          }}
-                          className="block px-3 py-2 rounded-lg bg-emerald-700 text-white text-xs font-semibold disabled:opacity-40"
-                          title="Nur wenn die generierte Jeans vollständig mit dem Original übereinstimmt">
-                          Nach Prüfung als KI-Fitpic verwenden
-                        </button>
-                      </div>
-                    )}
-                    {pant.fitpic && (
-                      <button
-                        type="button"
-                        onClick={() => onUpdate({ ...pant, fitpic: undefined, fitpicApproved: false, fitpicError: undefined })}
-                        className="block text-xs underline text-stone-600 dark:text-stone-300"
-                      >
-                        Fitpic verwerfen
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {pant.images.length > 0 && (
-              <div className="mb-3 space-y-3">
-                <div className="rounded-xl border border-amber-300 dark:border-amber-800 p-3 space-y-2">
-                  <div className="text-xs font-bold text-stone-800 dark:text-stone-100">
-                    Flatlay: Welche Aufnahme zeigt was?
-                  </div>
-                  <p className="text-[11px] text-stone-600 dark:text-stone-300">
-                    Vor der kostenpflichtigen KI-Bearbeitung bitte prüfen. Standard bei 4 Produktbildern:
-                    #1 vorne, #2–3 Detail, #4 hinten. Bei anderen Foto-Reihenfolgen unbedingt ändern.
-                    Die graue Artikelnummer-Tüte auf Platz 5 wird nie bearbeitet.
-                  </p>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                    {pant.images.slice(0,pant.images.length===5?4:5).map((img,index)=>(
-                      <label key={img.id} className="rounded-lg bg-stone-50 dark:bg-stone-800 border border-stone-200 dark:border-stone-700 p-2 space-y-1 text-[11px] font-semibold text-stone-700 dark:text-stone-200">
-                        <div className="flex items-center gap-2">
-                          <img src={img.dataUrl} alt={`Originalfoto ${index+1} wählen`}
-                            className="w-10 h-10 rounded object-cover bg-stone-100 dark:bg-stone-900"/>
-                          Foto #{index+1}
-                        </div>
-                        <select value={getPhotoRole(img,index)} disabled={bulkBusy}
-                          aria-label={`Foto ${index+1}: Vorderseite, Rückseite oder Detail`}
-                          onChange={e=>changePhotoRole(img,e.target.value as ListingPhotoRole)}
-                          className="w-full rounded border border-stone-300 dark:border-stone-600 bg-white dark:bg-stone-900 px-1 py-2 text-[12px] text-stone-900 dark:text-stone-100">
-                          <option value="front">Vorderseite</option>
-                          <option value="back">Rückseite</option>
-                          <option value="detail">Bund / Tasche / Detail</option>
-                          <option value="skip">Nicht bearbeiten / Tüte</option>
-                        </select>
-                      </label>
-                    ))}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button type="button" onClick={()=>void handleBatchPhotos("flatlay",bulkBackground)}
-                      disabled={bulkBusy||isAnalyzing||isCompressing}
-                      className="inline-flex items-center gap-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-stone-950 font-bold text-xs px-4 py-2.5 min-h-[42px] disabled:opacity-50">
-                      {bulkBusy&&bulkMode==="flatlay"?<Loader2 className="h-4 w-4 animate-spin"/>:<Sparkles className="h-4 w-4"/>}
-                      {bulkBusy&&bulkMode==="flatlay"?"Flatlay-Fotos werden erstellt…":"Alle Bilder verschönern (Flatlay)"}
-                    </button>
-                    <button type="button" onClick={()=>void handleBatchPhotos("auto")}
-                      disabled={bulkBusy||isAnalyzing||isCompressing}
-                      className="inline-flex items-center gap-1 rounded-xl border border-stone-300 dark:border-stone-600 text-stone-700 dark:text-stone-200 font-semibold text-xs px-3 py-2.5 min-h-[42px] disabled:opacity-50">
-                      {bulkBusy&&bulkMode==="auto"?<Loader2 className="h-4 w-4 animate-spin"/>:<ImageIcon className="h-4 w-4"/>}
-                      Nur Licht / Kontrast (gratis)
-                    </button>
-                  </div>
-                </div>
-                <div className="flex flex-wrap items-end gap-2 rounded-xl border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-stone-800/70 p-2.5">
-                  <label className="flex flex-col gap-1 text-xs font-semibold text-stone-700 dark:text-stone-200 min-w-[140px]">
-                    Bild-KI für Flatlays und Hintergründe
-                    <select value={bulkProvider} disabled={bulkBusy} onChange={e=>setBulkProvider(e.target.value as ImageProvider)}
-                      className="rounded-lg border border-stone-300 dark:border-stone-600 bg-white dark:bg-stone-900 px-2 py-2.5 text-sm min-h-[40px]">
-                      <option value="flux-klein">FLUX Klein · günstig</option>
-                      <option value="flux-pro">FLUX Pro · Qualität</option>
-                      <option value="gemini">Gemini · bisherig</option>
-                    </select>
-                  </label>
-                  <label className="flex flex-col gap-1 text-xs font-semibold text-stone-700 dark:text-stone-200 flex-1 min-w-[150px]">
-                    Hintergrund für Flatlays und Produktfotos
-                    <select value={bulkBackground}
-                      onChange={e=>setBulkBackground(e.target.value as BeautifyBackground)}
-                      disabled={bulkBusy||isAnalyzing}
-                      aria-label="Gemeinsamen Hintergrund auswählen"
-                      className="w-full rounded-lg border border-stone-300 dark:border-stone-600 bg-white dark:bg-stone-900 px-2.5 py-2.5 text-sm text-stone-900 dark:text-stone-100 min-h-[40px]">
-                      {BACKGROUND_OPTIONS.map(opt=><option key={opt.value} value={opt.value}>{opt.label}</option>)}
-                    </select>
-                  </label>
-                  <button type="button" onClick={()=>void handleBatchPhotos("background",bulkBackground)}
-                    disabled={bulkBusy||isAnalyzing||isCompressing}
-                    className="inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold min-h-[40px] disabled:opacity-50">
-                    {bulkBusy&&bulkMode==="background"?<Loader2 className="h-4 w-4 animate-spin"/>:<Wand2 className="h-4 w-4"/>}
-                    {bulkBusy&&bulkMode==="background"?"Hintergründe werden geändert…":"Alle Hintergründe ändern"}
-                  </button>
-                </div>
-                {bulkProvider!=="gemini" && (
-                  <p className="text-[11px] text-stone-600 dark:text-stone-400">
-                    FLUX: Klein ab $0.015 bzw. Pro ab $0.045 je Bearbeitung.
-                    Bei aktuell {pant.images.slice(0,pant.images.length===5?4:5).filter((img,i)=>getPhotoRole(img,i)!=="skip").length} ausgewählten Fotos
-                    reserviert der Browser ca. $${(FLUX_RESERVED_USD[bulkProvider]*pant.images.slice(0,pant.images.length===5?4:5).filter((img,i)=>getPhotoRole(img,i)!=="skip").length).toFixed(2)}.
-                    Diesen Monat lokal vorgemerkt: $${getLocalFluxUsage().toFixed(2)} von $${getLocalFluxCap().toFixed(2)}.
-                    Dies ist keine kontoweite Ausgabensperre; Prepaid ohne Auto-Aufladung verwenden.
-                  </p>
-                )}
-                {bulkBusy && <button type="button" onClick={()=>{bulkStop.current=true;}}
-                  className="px-3 py-2 rounded-xl border border-stone-300 dark:border-stone-700 text-xs font-bold text-stone-700 dark:text-stone-200">
-                  Nach diesem Foto stoppen
-                </button>}
-                <p className="text-[11px] text-stone-600 dark:text-stone-400">
-                  „Alle Bilder verschönern“ erstellt für Vorder- und Rückseiten Flatlays mit zwei
-                  Knicken pro Bein und unten aneinanderliegenden Beinöffnungen. Detailfotos werden
-                  als Nahaufnahme verbessert. Es handelt sich um neue KI-Bilder: echte Markenmerkmale
-                  und Schäden vor Freigabe immer prüfen. „Nur Licht / Kontrast“ bearbeitet Originalpixel gratis.
-                </p>
-                {bulkProgress&&(
-                  <div role="status" className="rounded-xl border border-stone-200 dark:border-stone-700 p-2.5 text-xs text-stone-700 dark:text-stone-300 space-y-1">
-                    <span>{bulkBusy?(bulkMode==="flatlay"?"Flatlays werden erstellt":bulkMode==="background"?"Hintergründe ändern":"Originalfotos optimieren"):(bulkMode==="flatlay"?"Flatlay-Durchlauf beendet":bulkMode==="background"?"Hintergrund-Durchlauf beendet":"Fotokorrektur abgeschlossen")}: {bulkProgress.done}/{bulkProgress.total} Fotos.</span>
-                    {!bulkBusy&&<span> Ergebnisse unten einzeln vergleichen und freigeben.</span>}
-                    {bulkProgress.errors.map((err,i)=><p key={i} className="text-rose-700 dark:text-rose-300 break-words">{err}</p>)}
-                  </div>
-                )}
-              </div>
-            )}
+            <p className="mb-3 text-xs text-stone-500 dark:text-stone-400">Beim Export werden alle Fotos automatisch und dezent in Licht und Kontrast optimiert. Originale bleiben unverändert.</p>
             {/* Photo Preview Strip & Upload Button */}
             <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
               {pant.images.map((img, index) => (
@@ -1047,31 +652,11 @@ export const PantCard: React.FC<PantCardProps> = ({
                     #{index + 1}
                   </div>
 
-                  {/* Each photo: separate background preset / auto detail-aware beautifier. */}
                   <div className="absolute top-1.5 right-1.5 flex items-center gap-1">
-                    {!(pant.images.length === 5 && index === 4) && (
-                      <>
-                        <button type="button"
-                          disabled={bulkBusy || isAnalyzing}
-                          onClick={() => setFlatlayEditor({ imageId: img.id, mode:"background" })}
-                          className="flex h-9 px-1.5 items-center justify-center gap-1 rounded-lg bg-stone-900/85 text-amber-300 hover:bg-stone-900 min-h-[36px] text-[10px] font-bold disabled:opacity-40"
-                          title="Hintergrund für nur dieses Foto auswählen">
-                          <Wand2 className="h-3.5 w-3.5"/><span className="hidden sm:inline">BG</span>
-                        </button>
-                        <button type="button"
-                          disabled={bulkBusy || isAnalyzing}
-                          onClick={() => setFlatlayEditor({ imageId: img.id, mode:"auto" })}
-                          className="flex h-9 px-1.5 items-center justify-center gap-1 rounded-lg bg-stone-900/85 text-teal-300 hover:bg-stone-900 min-h-[36px] text-[10px] font-bold disabled:opacity-40"
-                          title="Originalgetreu Licht und Kontrast verbessern; experimentelles Flatlay im Editor wählbar">
-                          <Sparkles className="h-3.5 w-3.5"/><span className="hidden sm:inline">Foto</span>
-                        </button>
-                      </>
-                    )}
 
                     <button
                       type="button"
                       onClick={() => handleDeleteImage(img.id)}
-                      disabled={bulkBusy}
                       className="flex h-7 w-7 items-center justify-center rounded-lg bg-stone-900/80 text-white hover:bg-rose-600 transition-colors backdrop-blur-xs min-h-[36px] min-w-[36px]"
                       title="Foto löschen"
                     >
@@ -1135,70 +720,6 @@ export const PantCard: React.FC<PantCardProps> = ({
               )}
             </div>
 
-            {(pant.flatlays || []).length > 0 && (
-              <div className="mt-3 rounded-xl border border-teal-200 dark:border-teal-800 bg-teal-50/50 dark:bg-teal-950/20 p-3 space-y-2">
-                <p className="text-xs font-bold text-stone-800 dark:text-stone-100">
-                  Bearbeitete Fotos (Originalbilder bleiben erhalten)
-                </p>
-                <p className="text-[11px] text-stone-600 dark:text-stone-400">
-                  Ergebnisse der Sammelbearbeitung sind zunächst nicht freigegeben. Vergleiche jedes KI-Foto mit dem Original; nur bestätigte Varianten können in den Vinted-Export.
-                </p>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                  {(pant.flatlays || []).filter(entry => pant.images.some(img => img.id === entry.sourceImageId)).map(entry => (
-                    <div key={entry.sourceImageId} className="rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-900 p-2 space-y-1.5">
-                      <img src={entry.image.dataUrl} alt="Optional bearbeitetes Jeansfoto" className="aspect-square w-full object-contain rounded bg-stone-100 dark:bg-stone-800" />
-                      <p className="text-[11px] text-stone-700 dark:text-stone-300 font-semibold">
-                        Foto #{pant.images.findIndex(img => img.id === entry.sourceImageId) + 1}
-                        {entry.mode === "natural" ? " · Original optimiert" : entry.mode === "detail" ? " · Detail" : entry.mode === "background" ? " · Hintergrund" : " · Flatlay"}
-                      </p>
-                      <button type="button" onClick={() => setFlatlayEditor({imageId: entry.sourceImageId, mode: "background"})}
-                        disabled={bulkBusy}
-                        className="block text-left text-[11px] underline text-amber-700 dark:text-amber-300 min-h-[28px]">
-                        Hintergrund ändern
-                      </button>
-                      {!entry.approved && entry.mode!=="natural" && (
-                        <div className="text-[10px] space-y-1 rounded-lg border border-amber-200 dark:border-amber-800 p-2 text-stone-700 dark:text-stone-200">
-                          <p className="font-bold text-amber-800 dark:text-amber-300">Mit Original vergleichen – nur zutreffende Punkte abhaken:</p>
-                          {([
-                            ["side","Vorne/hinten oder Detail gleich"],
-                            ["identity","Dieselbe Jeans: Waschung, Label, Nähte und Schäden"],
-                            ...(entry.mode==="flatlay" ? [
-                              ["bends","Je zwei echte Knicke pro Bein"],
-                              ["hems","Beinöffnungen berühren sich"]
-                            ] : []),
-                          ] as Array<["side"|"identity"|"bends"|"hems",string]>).map(([key,label])=>(
-                            <label key={key} className="flex items-start gap-1.5">
-                              <input type="checkbox" checked={batchChecks[entry.sourceImageId]?.[key]??false}
-                                onChange={e=>setBatchCheck(entry.sourceImageId,key,e.target.checked)} className="mt-0.5"/>
-                              <span>{label}</span>
-                            </label>
-                          ))}
-                          {!canApproveBatch(entry)&&<p className="font-bold text-rose-700 dark:text-rose-300">Freigabe bis zur Prüfung gesperrt.</p>}
-                        </div>
-                      )}
-                      <button type="button"
-                        disabled={!canApproveBatch(entry)}
-                        onClick={() => {
-                          if(!canApproveBatch(entry))return;
-                          onUpdate({
-                            ...pant,
-                            flatlays: (pant.flatlays || []).map(f => f.sourceImageId === entry.sourceImageId
-                              ? {...f, approved: !f.approved} : f),
-                            updatedAt: Date.now(),
-                          });
-                        }}
-                        className="block w-full text-left text-[11px] font-semibold text-teal-700 dark:text-teal-300 min-h-[30px] disabled:opacity-40">
-                        {entry.approved ? "✓ Für Vinted freigegeben" : "Nicht freigegeben · nach Prüfung aktivieren"}
-                      </button>
-                      <button type="button" onClick={() => {
-                        if (!window.confirm("Diese Fotoversion entfernen? Das echte Original bleibt erhalten.")) return;
-                        onUpdate({...pant, flatlays: (pant.flatlays || []).filter(f => f.sourceImageId !== entry.sourceImageId), updatedAt: Date.now()});
-                      }} className="text-[11px] text-rose-700 dark:text-rose-300 underline min-h-[28px]">Variante entfernen</button>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
 
             {/* Hidden File Input */}
             <input
