@@ -23,7 +23,6 @@ import {
   ImageIcon,
   Share2,
   Download,
-import type { FitpicGenerationOptions } from "../lib/fitpic";
 import { compressImageFile } from "../lib/imageCompressor";
 import { enhanceOriginalPhoto } from "../lib/photoEnhance";
 import { getSignedImageUrl } from "../lib/supabase";
@@ -42,8 +41,6 @@ interface PantCardProps {
   onDelete: (id: string) => void;
   onDuplicate: (pant: PantItem) => void;
   onAnalyze: (pant: PantItem) => void;
-  onGenerateFitpic?: (pant: PantItem, options:FitpicGenerationOptions) => void;
-  isGeneratingFitpic?: boolean;
   onSaleStatusChange: (pant: PantItem, status: SaleStatus) => void;
   onEditSale: (pant: PantItem) => void;
   isAnalyzingAny: boolean;
