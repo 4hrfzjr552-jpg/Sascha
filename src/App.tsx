@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
+import { downloadSelectedPhotos } from "./lib/downloadSelectedPhotos";
 import { Session } from "@supabase/supabase-js";
 import {
   PantItem,
@@ -70,6 +71,7 @@ import {
   Loader2,
   StopCircle,
   CheckSquare,
+  Download,
   X,
 } from "lucide-react";
 
@@ -111,6 +113,7 @@ export default function App() {
   const [editingArticleNumberPantId, setEditingArticleNumberPantId] = useState<string | null>(null);
 
   // Selection state (UI-only, resets on reload)
+  const [photoZipBusy, setPhotoZipBusy] = useState(false);
   const [selectedPantIds, setSelectedPantIds] = useState<Set<string>>(new Set());
   const [bulkStatusScope, setBulkStatusScope] = useState<BulkStatusScope>("visible");
   const [bulkStatusTarget, setBulkStatusTarget] = useState<Exclude<SaleStatus,"sold">>("draft");
@@ -1754,6 +1757,17 @@ export default function App() {
             </div>
 
             <div className="flex items-center gap-2 flex-wrap">
+              <button type="button" disabled={!selectedPantIds.size || photoZipBusy}
+                onClick={async () => {
+                  setPhotoZipBusy(true);
+                  try { await downloadSelectedPhotos(pants.filter(p => selectedPantIds.has(p.id))); }
+                  catch (e) { window.alert(e instanceof Error ? e.message : "Download fehlgeschlagen."); }
+                  finally { setPhotoZipBusy(false); }
+                }}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-teal-700 text-white text-xs font-bold min-h-[38px] disabled:opacity-40">
+                {photoZipBusy ? <Loader2 className="w-4 h-4 animate-spin"/> : <Download className="w-4 h-4"/>}
+                {photoZipBusy ? "ZIP wird erstellt…" : "Alle Bilder herunterladen (" + selectedPantIds.size + ")"}
+              </button>
               <button
                 id="generate-selected-btn"
                 type="button"
