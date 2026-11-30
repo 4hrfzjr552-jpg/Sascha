@@ -1,5 +1,4 @@
 import type { PantItem } from "../types";
-import { vintedListingPhotos } from "./listingPhotos";
 import { getVintedPhotoFileName } from "./vintedShare";
 
 export async function downloadSelectedPhotos(pants: PantItem[]): Promise<number> {
@@ -11,7 +10,8 @@ export async function downloadSelectedPhotos(pants: PantItem[]): Promise<number>
       });
       let count = 0;
       for (const [pantIndex, pant] of pants.entries()) {
-      const photos = vintedListingPhotos(pant);
+      // Full inventory export: include all original photos, including the article-number bag.
+      const photos = pant.images;
       for (let i = 0; i < photos.length; i++) {
         const response = await fetch(photos[i].dataUrl);
         if (!response.ok) throw new Error("Foto " + (i + 1) + " konnte nicht geladen werden.");
