@@ -22,6 +22,7 @@ import {
   Loader2,
   ImageIcon,
   Share2,
+  Download,
   Wand2,
 } from "lucide-react";
 import { FlatlayEditModal } from "./FlatlayEditModal";
@@ -31,7 +32,8 @@ import { selectFitpicReferenceIndices, type TryonView } from "../lib/fitpicRefer
 import type { FitpicGenerationOptions } from "../lib/fitpic";
 import { defaultListingPhotoRole, modeForListingRole, summarizeListingRoles, type ListingPhotoRole } from "../lib/flatlayBatchRoles";
 import { compressImageFile } from "../lib/imageCompressor";
-import { shareVintedPhotos } from "../lib/vintedShare";
+import { vintedListingPhotos } from "../lib/listingPhotos";
+import { getVintedPhotoFileName, shareVintedPhotos } from "../lib/vintedShare";
 import { formatTitleWithArticleNumber } from "../lib/titleUtils";
 import { SALE_STATUS_OPTIONS, getSaleStatusLabel } from "../lib/saleStatus";
 import { getDuplicatePantNumbers } from "../lib/articleNumberUtils";
@@ -80,6 +82,7 @@ export const PantCard: React.FC<PantCardProps> = ({
   const [isCompressing, setIsCompressing] = useState(false);
   const [showPhotoWarning, setShowPhotoWarning] = useState(false);
   const [isPreparingPhotos, setIsPreparingPhotos] = useState(false);
+  const [isDownloadingPhotos, setIsDownloadingPhotos] = useState(false);
   const [shareError, setShareError] = useState<string | null>(null);
   const [flatlayEditor, setFlatlayEditor] = useState<{ imageId: string; mode: BeautifyMode } | null>(null);
   const flatlaySource = pant.images.find(img => img.id === flatlayEditor?.imageId) || null;
@@ -149,6 +152,74 @@ export const PantCard: React.FC<PantCardProps> = ({
     });
   };
   const bulkStop = useRef(false);
+
+  // Download the listing gallery as a single uncompressed ZIP (no browser multi-download prompt).
+  const handleDownloadPhotos = async () => {
+    setIsDownloadingPhotos(true);
+    setShareError(null);
+    try {
+      const photos = vintedListingPhotos(pant);
+      const parts: BlobPart[] = [], directory: BlobPart[] = [];
+      let offset = 0, directorySize = 0;
+      const table = Uint32Array.from({ length: 256 }, (_, n) => {
+        for (let k = 0; k < 8; k++) n = (n & 1) ? (0xedb88320 ^ (n >>> 1)) : (n >>> 1);
+        return n >>> 0;
+      });
+      for (let i = 0; i < photos.length; i++) {
+        const response = await fetch(photos[i].dataUrl);
+        if (!response.ok) throw new Error("Foto " + (i + 1) + " konnte nicht geladen werden.");
+        const blob = await response.blob();
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        const name = new TextEncoder().encode(getVintedPhotoFileName(pant, i, blob.type));
+        let crc = 0xffffffff;
+        for (const byte of bytes) crc = table[(crc ^ byte) & 255] ^ (crc >>> 8);
+        crc = (crc ^ 0xffffffff) >>> 0;
+        const local = new DataView(new ArrayBuffer(30));
+        local.setUint32(0, 0x04034b50, true);
+        local.setUint16(4, 20, true);
+        local.setUint16(6, 0x800, true);
+        local.setUint16(12, 33, true);
+        local.setUint32(14, crc, true);
+        local.setUint32(18, bytes.length, true);
+        local.setUint32(22, bytes.length, true);
+        local.setUint16(26, name.length, true);
+        const central = new DataView(new ArrayBuffer(46));
+        central.setUint32(0, 0x02014b50, true);
+        central.setUint16(4, 20, true);
+        central.setUint16(6, 20, true);
+        central.setUint16(8, 0x800, true);
+        central.setUint16(14, 33, true);
+        central.setUint32(16, crc, true);
+        central.setUint32(20, bytes.length, true);
+        central.setUint32(24, bytes.length, true);
+        central.setUint16(28, name.length, true);
+        central.setUint32(42, offset, true);
+        parts.push(local.buffer, name, bytes);
+        directory.push(central.buffer, name);
+        offset += 30 + name.length + bytes.length;
+        directorySize += 46 + name.length;
+      }
+      if (!photos.length) throw new Error("Keine Fotos vorhanden.");
+      const end = new DataView(new ArrayBuffer(22));
+      end.setUint32(0, 0x06054b50, true);
+      end.setUint16(8, photos.length, true);
+      end.setUint16(10, photos.length, true);
+      end.setUint32(12, directorySize, true);
+      end.setUint32(16, offset, true);
+      const url = URL.createObjectURL(new Blob([...parts, ...directory, end.buffer], { type: "application/zip" }));
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = getVintedPhotoFileName(pant, 0).replace(/_1\.jpg$/, "") + "_Bilder.zip";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch (error) {
+      setShareError(error instanceof Error ? error.message : "Download fehlgeschlagen.");
+    } finally {
+      setIsDownloadingPhotos(false);
+    }
+  };
 
   // Vinted photo sharing handler
   const handleShareVintedPhotos = async () => {
@@ -683,6 +754,15 @@ export const PantCard: React.FC<PantCardProps> = ({
                         <span>Fotos für Vinted</span>
                       </>
                     )}
+                  </button>
+                )}
+                {pant.images.length > 0 && (
+                  <button type="button" onClick={handleDownloadPhotos}
+                    disabled={isDownloadingPhotos}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-teal-700 text-teal-700 dark:text-teal-300 text-xs font-semibold min-h-[38px] disabled:opacity-50"
+                    title="Alle ausgewählten Vinted-Fotos als ZIP herunterladen">
+                    {isDownloadingPhotos ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+                    {isDownloadingPhotos ? "Download wird vorbereitet…" : "Alle Bilder herunterladen"}
                   </button>
                 )}
               </div>
