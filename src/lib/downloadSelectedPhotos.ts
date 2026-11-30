@@ -1,3 +1,5 @@
+import { enhanceOriginalPhoto } from "./photoEnhance";
+import { getSignedImageUrl } from "./supabase";
 import type { PantItem } from "../types";
 import { getVintedPhotoFileName } from "./vintedShare";
 
@@ -13,7 +15,10 @@ export async function downloadSelectedPhotos(pants: PantItem[]): Promise<number>
       // Full inventory export: include all original photos, including the article-number bag.
       const photos = pant.images;
       for (let i = 0; i < photos.length; i++) {
-        const response = await fetch(photos[i].dataUrl);
+        const original = photos[i];
+        const source = original.storagePath ? (await getSignedImageUrl(original.storagePath)) || original.dataUrl : original.dataUrl;
+        const corrected = await enhanceOriginalPhoto({ ...original, dataUrl: source });
+        const response = await fetch(corrected.dataUrl);
         if (!response.ok) throw new Error("Foto " + (i + 1) + " konnte nicht geladen werden.");
         const blob = await response.blob();
         const bytes = new Uint8Array(await blob.arrayBuffer());
