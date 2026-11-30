@@ -23,6 +23,7 @@ import {
   ImageIcon,
   Share2,
   Download,
+} from "lucide-react";
 import { compressImageFile } from "../lib/imageCompressor";
 import { enhanceOriginalPhoto } from "../lib/photoEnhance";
 import { getSignedImageUrl } from "../lib/supabase";
