@@ -971,9 +971,10 @@ export default function App() {
     showToast("Projekt als JSON exportiert.", "success");
   };
 
-  const handleExportCsv = () => {
-    exportPantsAsCsv(pants);
-    showToast("CSV-Tabelle exportiert.", "success");
+  const handleExportCsv = (items: PantItem[]) => {
+    if (!items.length) { showToast("Keine Hosen im aktuellen Filter.", "error"); return; }
+    exportPantsAsCsv(items);
+    showToast(`CSV mit ${items.length} Hosen exportiert.`, "success");
   };
 
   const handleImportJson = async (file: File) => {
@@ -1581,7 +1582,7 @@ export default function App() {
         onOpenExpenses={() => setIsExpensesOpen(true)}
         onExportJson={handleExportJson}
         onImportJson={handleImportJson}
-        onExportCsv={handleExportCsv}
+        onExportCsv={() => handleExportCsv(filteredPants)}
         onOpenDeleteProject={() => setIsDeleteProjectOpen(true)}
         vintedDraftsCount={vintedDrafts.length}
         onOpenVintedDraftsModal={() => setIsVintedDraftsOpen(true)}
